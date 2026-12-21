@@ -20,13 +20,22 @@ func warn(_ message: String) {
   a.window.level = .statusBar + 1
   a.runModal()
 }
+let app = EasyScreenshot()
 #if SELF_TEST
   if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--test" {
-    try selfTest()
-    exit(0)
+    application.setActivationPolicy(.accessory)
+    Task { @MainActor in
+      do {
+        try await selfTest()
+        exit(0)
+      } catch {
+        print(error)
+        exit(1)
+      }
+    }
+    application.run()
   }
 #endif
-let app = EasyScreenshot()
 class EasyScreenshot: NSObject, NSApplicationDelegate {
   lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   lazy var launcher: NSWindow = {
@@ -74,7 +83,18 @@ class EasyScreenshot: NSObject, NSApplicationDelegate {
   }
   let menu = NSMenu()
   var busy = false
+  private var ready = false
   func applicationDidFinishLaunching(_ n: Notification) {
+    Task { @MainActor in
+      if await Installation.offer() {
+        NSApp.terminate(nil)
+        return
+      }
+      start()
+    }
+  }
+  private func start() {
+    ready = true
     status.isVisible = true
     status.button?.image = menuIcon()
     status.button?.target = self
@@ -112,7 +132,7 @@ class EasyScreenshot: NSObject, NSApplicationDelegate {
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    if overlays.isEmpty { showLauncher() }
+    if ready && overlays.isEmpty { showLauncher() }
     return true
   }
   func dismiss() {

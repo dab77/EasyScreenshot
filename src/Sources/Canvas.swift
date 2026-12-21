@@ -1,8 +1,19 @@
 import AppKit
+import Carbon.HIToolbox
 import UniformTypeIdentifiers
 
 final class Overlay: NSWindow {
   override var canBecomeKey: Bool { true }
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if event.keyCode == kVK_ANSI_S,
+      event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+      let canvas = contentView as? Canvas
+    {
+      canvas.save()
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
 }
 func box(_ a: CGPoint, _ b: CGPoint) -> CGRect {
   CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
@@ -69,7 +80,7 @@ struct Mark {
   }
 }
 
-final class Canvas: NSView {
+final class Canvas: NSView, NSTextFieldDelegate {
   var source: CGImage!
   lazy var photo = NSImage(cgImage: source, size: bounds.size)
   var area = CGRect.zero
@@ -83,11 +94,72 @@ final class Canvas: NSView {
   var width: CGFloat = 3
   var picture: NSImage?
   var bar: NSView?
+  private(set) var textField: NSTextField?
+  private var textOrigin = CGPoint.zero
+
+  func beginText(at point: CGPoint) {
+    guard !area.isEmpty else { return }
+    let field = textField ?? NSTextField()
+    let h: CGFloat = 34
+    let w = min(320, bounds.width - 16)
+    textOrigin = point
+    let x = max(8, min(point.x - 6, bounds.width - w - 8))
+    var y = max(8, min(point.y - 5, bounds.height - h - 8))
+    if let frame = bar?.frame, frame.intersects(CGRect(x: x, y: y, width: w, height: h)) {
+      y = frame.maxY + h + 8 < bounds.height ? frame.maxY + 6 : frame.minY - h - 6
+    }
+    field.frame = CGRect(x: x, y: y, width: w, height: h)
+    field.appearance = NSAppearance(named: .aqua)
+    field.font = .systemFont(ofSize: 18)
+    field.placeholderString = tr("Add text")
+    field.bezelStyle = .roundedBezel
+    field.usesSingleLineMode = true
+    field.focusRingType = .exterior
+    field.delegate = self
+    if textField == nil {
+      textField = field
+      addSubview(field, positioned: .above, relativeTo: nil)
+    }
+    window?.makeFirstResponder(field)
+    window?.invalidateCursorRects(for: self)
+  }
+
+  func endText(commit: Bool) {
+    guard let field = textField else { return }
+    let value = field.currentEditor()?.string ?? field.stringValue
+    textField = nil
+    field.delegate = nil
+    field.abortEditing()
+    field.removeFromSuperview()
+    if commit && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      let size = (value as NSString).size(withAttributes: [
+        .font: NSFont.boldSystemFont(ofSize: 14 + width * 3)
+      ])
+      let origin = CGPoint(
+        x: max(area.minX, min(textOrigin.x, area.maxX - size.width)),
+        y: max(area.minY, min(textOrigin.y, area.maxY - size.height)))
+      marks.append(Mark(tool: 7, points: [origin], color: color, width: width, text: value))
+      needsDisplay = true
+    }
+    window?.makeFirstResponder(self)
+    window?.invalidateCursorRects(for: self)
+  }
+
+  func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+    switch selector {
+    case #selector(NSResponder.insertNewline(_:)): endText(commit: true)
+    case #selector(NSResponder.cancelOperation(_:)): endText(commit: false)
+    default: return false
+    }
+    return true
+  }
+
   var scale: CGFloat { CGFloat(source.width) / bounds.width }
   override var acceptsFirstResponder: Bool { true }
   override func resetCursorRects() {
     addCursorRect(bounds, cursor: .crosshair)
     if let bar { addCursorRect(bar.frame, cursor: .arrow) }
+    if let textField { addCursorRect(textField.frame, cursor: .iBeam) }
   }
   func paint() {
     photo.draw(in: bounds)
@@ -124,6 +196,10 @@ final class Canvas: NSView {
   }
   override func mouseDown(with e: NSEvent) {
     window?.makeKeyAndOrderFront(nil)
+    if textField != nil {
+      if area.contains(point(e)) { beginText(at: point(e)) }
+      return
+    }
     window?.makeFirstResponder(self)
     app.overlays.removeAll { overlay in
       guard overlay !== window else { return false }
@@ -139,23 +215,11 @@ final class Canvas: NSView {
       return
     }
     if area.contains(start) && tool > 0 {
-      var mark = Mark(tool: tool, points: [start], color: color, width: width)
       if tool == 7 {
-        let a = NSAlert()
-        a.messageText = tr("Add text")
-        let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 300, height: 26))
-        a.accessoryView = field
-        a.window.initialFirstResponder = field
-        a.window.level = .screenSaver
-        a.addButton(withTitle: "OK")
-        a.addButton(withTitle: tr("Cancel"))
-        if a.runModal() == .alertFirstButtonReturn && !field.stringValue.isEmpty {
-          mark.text = field.stringValue
-          marks.append(mark)
-          needsDisplay = true
-        }
+        beginText(at: start)
         return
       }
+      var mark = Mark(tool: tool, points: [start], color: color, width: width)
       if tool == 8 { mark.picture = picture }
       marks.append(mark)
       drawing = true
@@ -178,6 +242,7 @@ final class Canvas: NSView {
     needsDisplay = true
   }
   override func mouseDragged(with e: NSEvent) {
+    guard textField == nil else { return }
     var q = point(e)
     if drawing, !marks.isEmpty {
       q.x = max(area.minX, min(q.x, area.maxX))
@@ -199,7 +264,7 @@ final class Canvas: NSView {
   override func mouseUp(with e: NSEvent) {
     drawing = false
     moving = false
-    if !area.isEmpty { toolbar() }
+    if !area.isEmpty && textField == nil { toolbar() }
   }
   override func rightMouseDown(with e: NSEvent) { app.dismiss() }
   override func keyDown(with e: NSEvent) {
@@ -278,6 +343,11 @@ final class Canvas: NSView {
   }
   @objc func action(_ sender: NSButton) {
     let i = sender.tag
+    if i == 10 && textField != nil {
+      endText(commit: false)
+      return
+    }
+    if i != 9 { endText(commit: i != 0) }
     switch i {
     case 0: app.dismiss()
     case 9:
@@ -305,6 +375,7 @@ final class Canvas: NSView {
       tool = tool == i ? 0 : i
       if tool != 8 { picture = nil }
       toolbar()
+      if tool == 7 { beginText(at: CGPoint(x: area.midX, y: area.midY)) }
     }
   }
   @objc func style(_ item: NSMenuItem) {
@@ -315,6 +386,7 @@ final class Canvas: NSView {
       width = [1, 3, 6, 10][item.tag - 6]
     }
     toolbar()
+    if textField != nil { beginText(at: textOrigin) }
   }
   func result() -> NSBitmapImageRep? {
     guard !area.isEmpty else { return nil }
@@ -354,38 +426,65 @@ final class Canvas: NSView {
     view.image = image
     return view.dataWithPDF(inside: view.bounds)
   }
+  private(set) var savePanel: NSSavePanel?
+
   func save() {
-    guard !area.isEmpty else { return }
+    guard !area.isEmpty, savePanel == nil, !app.busy else { return }
+    endText(commit: true)
+    app.busy = true
+    // A system file dialog can be hosted outside our high-level capture windows.
+    // Hide every display's overlay until the user finishes choosing a file.
+    let visible = app.overlays.filter { $0.isVisible }
+    visible.forEach { $0.orderOut(nil) }
+    NSApp.activate(ignoringOtherApps: true)
     let panel = NSSavePanel()
+    savePanel = panel
     panel.allowedContentTypes = [.png]
-    panel.level = .screenSaver
+    panel.canCreateDirectories = true
     panel.nameFieldStringValue = "Screenshot \(Int(Date().timeIntervalSince1970)).png"
     let formats = NSPopUpButton(frame: CGRect(x: 0, y: 0, width: 150, height: 28))
     formats.addItems(withTitles: ["PNG", "JPG", "PDF"])
     formats.target = self
     formats.action = #selector(formatChanged(_:))
     panel.accessoryView = formats
-    guard panel.runModal() == .OK, let url = panel.url, let rep = result() else { return }
-    do {
-      let data: Data?
-      if url.pathExtension.lowercased() == "pdf" {
-        data = pdf(rep)
-      } else {
-        data = rep.representation(
-          using: url.pathExtension.lowercased() == "png" ? .png : .jpeg,
-          properties: [.compressionFactor: 0.95])
+    panel.begin { [self] response in
+      let url = savePanel?.url
+      savePanel = nil
+      defer { app.busy = false }
+      if response == .OK, let url {
+        do {
+          try writeScreenshot(to: url)
+          app.dismiss()
+          return
+        } catch {
+          warn("Не удалось сохранить снимок.\n" + error.localizedDescription)
+        }
       }
-      guard let data else { throw CocoaError(.fileWriteUnknown) }
-      try data.write(to: url, options: .atomic)
-      app.dismiss()
-    } catch { warn(error.localizedDescription) }
+      visible.forEach { $0.orderFront(nil) }
+      window?.makeKeyAndOrderFront(nil)
+      window?.makeFirstResponder(self)
+    }
   }
+
+  func writeScreenshot(to url: URL) throws {
+    guard let rep = result() else { throw CocoaError(.fileWriteUnknown) }
+    let data: Data?
+    switch url.pathExtension.lowercased() {
+    case "pdf": data = pdf(rep)
+    case "png": data = rep.representation(using: .png, properties: [:])
+    case "jpeg", "jpg":
+      data = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.95])
+    default: throw CocoaError(.fileWriteInvalidFileName)
+    }
+    guard let data, !data.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+    try data.write(to: url, options: .atomic)
+  }
+
   @objc func formatChanged(_ sender: NSPopUpButton) {
-    guard let panel = sender.window as? NSSavePanel else { return }
+    guard let panel = savePanel else { return }
     let type = [UTType.png, .jpeg, .pdf][sender.indexOfSelectedItem]
+    let name = (panel.nameFieldStringValue as NSString).deletingPathExtension
     panel.allowedContentTypes = [type]
-    panel.nameFieldStringValue =
-      (panel.nameFieldStringValue as NSString).deletingPathExtension + "." + type
-      .preferredFilenameExtension!
+    panel.nameFieldStringValue = name + "." + type.preferredFilenameExtension!
   }
 }

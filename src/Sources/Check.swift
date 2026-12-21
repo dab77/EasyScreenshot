@@ -2,7 +2,46 @@
   import AppKit
   import Carbon
 
-  func selfTest() throws {
+  func checkInstallation() throws {
+    let fm = FileManager.default
+    let home = fm.homeDirectoryForCurrentUser
+    precondition(!Installation.shouldOffer(Installation.destination))
+    precondition(
+      !Installation.shouldOffer(
+        home.appendingPathComponent("Applications/Tools/EasyScreenshot.app")))
+    precondition(
+      !Installation.shouldOffer(URL(fileURLWithPath: "/Applications/Tools/EasyScreenshot.app")))
+    precondition(
+      Installation.shouldOffer(URL(fileURLWithPath: "/Applications-old/EasyScreenshot.app")))
+    precondition(!Installation.shouldOffer(URL(fileURLWithPath: "/tmp/EasyScreenshot")))
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let source = root.appendingPathComponent("Source.app")
+    let target = root.appendingPathComponent("Target.app")
+    let moved = root.appendingPathComponent("Moved.app")
+    try fm.createDirectory(at: source, withIntermediateDirectories: false)
+    let marker = source.appendingPathComponent("marker")
+    try Data("test".utf8).write(to: marker)
+    try Installation.install(from: source, to: target, replacing: false, copyOnly: true)
+    precondition(fm.fileExists(atPath: marker.path))
+    for replace in [false, true] {
+      do {
+        try Installation.install(from: source, to: target, replacing: replace, copyOnly: false)
+        preconditionFailure("Unexpected overwrite")
+      } catch {
+        precondition(fm.fileExists(atPath: marker.path) && fm.fileExists(atPath: target.path))
+      }
+    }
+    try Installation.install(from: source, to: moved, replacing: false, copyOnly: false)
+    precondition(
+      !fm.fileExists(atPath: source.path)
+        && fm.fileExists(atPath: moved.appendingPathComponent("marker").path))
+    print("Installation paths, move, copy and overwrite protection OK")
+  }
+
+  @MainActor func selfTest() async throws {
+    try checkInstallation()
     let ctx = CGContext(
       data: nil, width: 1600, height: 1000, bitsPerComponent: 8, bytesPerRow: 0,
       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -41,7 +80,77 @@
     bar.cacheDisplay(in: bar.bounds, to: bitmap)
     try bitmap.representation(using: .png, properties: [:])!.write(
       to: URL(fileURLWithPath: CommandLine.arguments[2]))
-    print("OK")
+    let window = Overlay(
+      contentRect: canvas.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = canvas
+    canvas.action(buttons.first { $0.tag == 7 }!)
+    let field = canvas.textField!
+    precondition(
+      field.superview === canvas && !field.isHidden && canvas.bounds.contains(field.frame))
+    let editor = field.currentEditor() as! NSTextView
+    precondition(window.firstResponder === editor)
+    editor.string = "Проверка"
+    canvas.beginText(at: CGPoint(x: 699, y: 449))
+    precondition(canvas.bounds.contains(field.frame))
+    editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    precondition(canvas.textField == nil && canvas.marks.last?.text == "Проверка")
+    precondition(canvas.area.contains(canvas.marks.last!.points[0]))
+    precondition(canvas.result() != nil && window.firstResponder === canvas)
+    canvas.beginText(at: CGPoint(x: 200, y: 200))
+    let second = canvas.textField!.currentEditor() as! NSTextView
+    second.string = "Отмена"
+    second.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    precondition(canvas.textField == nil && canvas.marks.count == 2)
+    print("Text input, focus, Return and Escape OK")
+    try await checkSave(canvas, window)
+  }
+
+  @MainActor func checkSave(_ canvas: Canvas, _ window: Overlay) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    for ext in ["png", "jpg", "pdf"] {
+      let file = dir.appendingPathComponent("Тест снимка." + ext)
+      try canvas.writeScreenshot(to: file)
+      let data = try Data(contentsOf: file)
+      if ext == "pdf" {
+        precondition(NSPDFImageRep(data: data)?.pageCount == 1)
+      } else {
+        precondition(NSBitmapImageRep(data: data)?.pixelsWide == 1200)
+      }
+    }
+    print("PNG/JPEG/PDF file round trip OK")
+    func waitFor(_ condition: () -> Bool) async -> Bool {
+      let deadline = Date().addingTimeInterval(5)
+      while !condition() && Date() < deadline {
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      return condition()
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    app.overlays = [window]
+    window.level = .statusBar + 1
+    window.makeKeyAndOrderFront(nil)
+    let button = canvas.bar!.subviews.compactMap { $0 as? NSButton }.first { $0.tag == 11 }!
+    try? await Task.sleep(for: .milliseconds(250))
+    canvas.action(button)
+    guard let panel = canvas.savePanel else { throw CocoaError(.fileWriteUnknown) }
+    guard await waitFor({ panel.isVisible && panel.isKeyWindow && !window.isVisible }) else {
+      print(
+        "Panel visibility", panel.isVisible, "key", panel.isKeyWindow, "overlay", window.isVisible)
+      panel.cancel(nil)
+      throw CocoaError(.fileWriteUnknown)
+    }
+    let formats = panel.accessoryView as! NSPopUpButton
+    formats.selectItem(at: 2)
+    canvas.formatChanged(formats)
+    precondition(panel.nameFieldStringValue.hasSuffix(".pdf"))
+    panel.cancel(nil)
+    let restored = await waitFor { window.isVisible && !app.busy && canvas.savePanel == nil }
+    precondition(restored)
+    precondition(canvas.marks.count == 2 && !canvas.area.isEmpty)
+    app.dismiss()
+    print("Save dialog visibility, focus, format and cancellation OK")
   }
 
   func checkShortcuts() {
