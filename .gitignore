@@ -5,3 +5,7 @@
 *.dSYM/
 xcuserdata/
 .DS_Store
+
+/dist/
+__pycache__/
+*.key
