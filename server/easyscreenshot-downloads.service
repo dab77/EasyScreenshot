@@ -1,0 +1,16 @@
+[Unit]
+Description=EasyScreenshot download counter
+After=nginx.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/easyscreenshot/counter.py
+Restart=always
+RestartSec=3
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+StateDirectory=easyscreenshot
+ReadWritePaths=/var/www/easyscreenshot
+
+[Install]
+WantedBy=multi-user.target
