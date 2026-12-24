@@ -63,15 +63,30 @@
     ]
     let edited = canvas.result()!
     precondition(edited.colorAt(x: 100, y: 500)!.greenComponent > 0.9)
-    for format in [NSBitmapImageRep.FileType.png, .jpeg] {
-      let data = edited.representation(using: format, properties: [:])!
+    canvas.marks.append(
+      Mark(
+        tool: 6, points: [CGPoint(x: 120, y: 120), CGPoint(x: 200, y: 200)], color: .red, width: 3))
+    _ = canvas.result()
+    let cached = canvas.marks[1].mosaic!.image
+    _ = canvas.result()
+    precondition(canvas.marks[1].mosaic?.image === cached)
+    canvas.marks[1].points[1].x += 40
+    _ = canvas.result()
+    precondition(canvas.marks[1].mosaic?.image !== cached)
+    canvas.undoMark()
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    precondition(ClipboardPNG.publish(edited, to: board))
+    for type in [NSPasteboard.PasteboardType.tiff, .png] {
+      let data = board.data(forType: type)!
       precondition(NSBitmapImageRep(data: data)?.pixelsWide == 1200)
     }
-    let pdf = canvas.pdf(edited)
-    precondition(NSPDFImageRep(data: pdf)?.pageCount == 1)
+    print("Private clipboard TIFF and PNG OK")
 
     canvas.toolbar()
     let bar = canvas.bar!
+    canvas.toolbar()
+    precondition(canvas.bar === bar)
     let buttons = bar.subviews.compactMap { $0 as? NSButton }.filter {
       $0.imagePosition == .imageOnly
     }
@@ -111,7 +126,7 @@
     defer { try? FileManager.default.removeItem(at: dir) }
     for ext in ["png", "jpg", "pdf"] {
       let file = dir.appendingPathComponent("Тест снимка." + ext)
-      try canvas.writeScreenshot(to: file)
+      try await canvas.writeScreenshot(to: file)
       let data = try Data(contentsOf: file)
       if ext == "pdf" {
         precondition(NSPDFImageRep(data: data)?.pageCount == 1)

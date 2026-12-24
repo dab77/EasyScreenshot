@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import ScreenCaptureKit
 
 let application = NSApplication.shared
 #if SWIFT_PACKAGE
@@ -67,6 +66,10 @@ class EasyScreenshot: NSObject, NSApplicationDelegate {
     launcher.makeKeyAndOrderFront(nil)
   }
   var overlays = [NSWindow]()
+  @MainActor private lazy var displayCapture = DisplayCapture()
+  func applicationDidChangeScreenParameters(_ notification: Notification) {
+    displayCapture.invalidate()
+  }
   let binding = ShortcutBinding()
   let hint = NSTextField(labelWithString: "")
   lazy var settings = ShortcutWindow()
@@ -142,13 +145,15 @@ class EasyScreenshot: NSObject, NSApplicationDelegate {
   @objc func capture() {
     guard !busy else { return }
     busy = true
+    let hidingWindows = launcher.isVisible || settings.isVisible || !overlays.isEmpty
     launcher.orderOut(nil)
     settings.orderOut(nil)
     dismiss()
     Task { @MainActor in
       defer { busy = false }
       do {
-        try await Task.sleep(for: .milliseconds(200))
+        // Give the compositor time to remove visible windows only when necessary.
+        if hidingWindows { try await Task.sleep(for: .milliseconds(80)) }
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
           let alert = NSAlert()
           alert.messageText = tr("Please allow permissions for EasyScreenshot and reload it.")
@@ -164,23 +169,7 @@ class EasyScreenshot: NSObject, NSApplicationDelegate {
           }
           return
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(
-          false, onScreenWindowsOnly: true)
-        var shots = [(NSScreen, CGImage)]()
-        for screen in NSScreen.screens {
-          guard
-            let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32,
-            let display = content.displays.first(where: { $0.displayID == id })
-          else { continue }
-          let filter = SCContentFilter(display: display, excludingWindows: [])
-          let config = SCStreamConfiguration()
-          config.width = Int(screen.frame.width * screen.backingScaleFactor)
-          config.height = Int(screen.frame.height * screen.backingScaleFactor)
-          config.showsCursor = false
-          let cg = try await SCScreenshotManager.captureImage(
-            contentFilter: filter, configuration: config)
-          shots.append((screen, cg))
-        }
+        let shots = try await displayCapture.capture()
         if shots.isEmpty {
           warn(tr("Couldn’t capture the screen."))
           return

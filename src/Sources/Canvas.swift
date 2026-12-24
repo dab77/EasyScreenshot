@@ -26,7 +26,8 @@ struct Mark {
   var width: CGFloat
   var text = ""
   var picture: NSImage?
-  func paint(_ source: NSImage) {
+  var mosaic: (rect: CGRect, image: NSImage)?
+  mutating func paint(_ source: NSImage) {
     let a = points.first!
     let b = points.last!
     let rect = box(a, b)
@@ -56,16 +57,20 @@ struct Mark {
       if points.count == 1 { p.line(to: a) }
     case 6:
       guard rect.width >= 1, rect.height >= 1 else { return }
-      let small = NSImage(
-        size: NSSize(width: max(1, floor(rect.width / 12)), height: max(1, floor(rect.height / 12)))
-      )
-      small.lockFocus()
-      source.draw(
-        in: NSRect(origin: .zero, size: small.size), from: rect, operation: .copy, fraction: 1)
-      small.unlockFocus()
+      if mosaic?.rect != rect {
+        let small = NSImage(
+          size: NSSize(
+            width: max(1, floor(rect.width / 12)), height: max(1, floor(rect.height / 12)))
+        )
+        small.lockFocus()
+        source.draw(
+          in: NSRect(origin: .zero, size: small.size), from: rect, operation: .copy, fraction: 1)
+        small.unlockFocus()
+        mosaic = (rect, small)
+      }
       NSGraphicsContext.saveGraphicsState()
       NSGraphicsContext.current?.imageInterpolation = .none
-      small.draw(in: rect)
+      mosaic?.image.draw(in: rect)
       NSGraphicsContext.restoreGraphicsState()
     case 7:
       (text as NSString).draw(
@@ -93,6 +98,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
   var color = NSColor.systemRed
   var width: CGFloat = 3
   var picture: NSImage?
+  private lazy var toolPanel = makeToolbar()
   var bar: NSView?
   private(set) var textField: NSTextField?
   private var textOrigin = CGPoint.zero
@@ -163,7 +169,7 @@ final class Canvas: NSView, NSTextFieldDelegate {
   }
   func paint() {
     photo.draw(in: bounds)
-    for mark in marks { mark.paint(photo) }
+    for i in marks.indices { marks[i].paint(photo) }
   }
   override func draw(_ dirtyRect: NSRect) {
     paint()
@@ -243,11 +249,17 @@ final class Canvas: NSView, NSTextFieldDelegate {
   }
   override func mouseDragged(with e: NSEvent) {
     guard textField == nil else { return }
+    let previous = area
     var q = point(e)
     if drawing, !marks.isEmpty {
       q.x = max(area.minX, min(q.x, area.maxX))
       q.y = max(area.minY, min(q.y, area.maxY))
       let i = marks.count - 1
+      let last = marks[i].points.last!
+      guard last != q else { return }
+      let damage = tool == 5 ? box(last, q) : box(start, last).union(box(start, q))
+      let margin = marks[i].width * (tool == 4 ? 6 : 1) + 2
+      setNeedsDisplay(damage.insetBy(dx: -margin, dy: -margin))
       if tool == 5 || marks[i].points.count == 1 {
         marks[i].points.append(q)
       } else {
@@ -259,7 +271,16 @@ final class Canvas: NSView, NSTextFieldDelegate {
     } else {
       area = box(start, q)
     }
-    needsDisplay = true
+    if area != previous {
+      // Include handles and the dimensions label, even near the display edge.
+      for rect in [previous, area] where !rect.isEmpty {
+        setNeedsDisplay(rect.insetBy(dx: -6, dy: -6))
+        setNeedsDisplay(
+          CGRect(
+            x: min(rect.minX, bounds.width - 112) - 2,
+            y: min(rect.maxY + 5, bounds.height - 22) - 2, width: 150, height: 26))
+      }
+    }
   }
   override func mouseUp(with e: NSEvent) {
     drawing = false
@@ -294,12 +315,24 @@ final class Canvas: NSView, NSTextFieldDelegate {
     }
   }
   func toolbar() {
-    bar?.removeFromSuperview()
-    let panel = NSView(
-      frame: CGRect(
+    let panel = toolPanel
+    panel.setFrameOrigin(
+      CGPoint(
         x: max(0, min(bounds.width - 552, area.maxX - 552)),
-        y: area.minY >= 58 ? area.minY - 56 : min(bounds.height - 52, area.maxY + 8), width: 552,
-        height: 48))
+        y: area.minY >= 58 ? area.minY - 56 : min(bounds.height - 52, area.maxY + 8)))
+    for case let button as NSButton in panel.subviews {
+      if button.tag == 9 { button.contentTintColor = color }
+      if (1...8).contains(button.tag) {
+        button.layer?.backgroundColor =
+          button.tag == tool ? NSColor.white.withAlphaComponent(0.25).cgColor : nil
+      }
+    }
+    if panel.superview == nil { addSubview(panel) }
+    bar = panel
+    window?.invalidateCursorRects(for: self)
+  }
+  private func makeToolbar() -> NSView {
+    let panel = NSView(frame: CGRect(x: 0, y: 0, width: 552, height: 48))
     panel.wantsLayer = true
     panel.layer?.backgroundColor = NSColor(white: 0.16, alpha: 0.98).cgColor
     panel.layer?.cornerRadius = 9
@@ -331,15 +364,10 @@ final class Canvas: NSView, NSTextFieldDelegate {
       } else {
         b.image = icon(names[i])
         b.imagePosition = .imageOnly
-        if tool == i && i > 0 {
-          b.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.25).cgColor
-        }
       }
       panel.addSubview(b)
     }
-    addSubview(panel)
-    bar = panel
-    window?.invalidateCursorRects(for: self)
+    return panel
   }
   @objc func action(_ sender: NSButton) {
     let i = sender.tag
@@ -414,17 +442,11 @@ final class Canvas: NSView, NSTextFieldDelegate {
     return rep
   }
   func copyShot() {
-    guard let data = result()?.representation(using: .png, properties: [:]) else { return }
-    let pb = NSPasteboard.general
-    pb.clearContents()
-    if pb.setData(data, forType: .png) { app.dismiss() } else { NSSound.beep() }
-  }
-  func pdf(_ rep: NSBitmapImageRep) -> Data {
-    let view = NSImageView(frame: CGRect(origin: .zero, size: rep.size))
-    let image = NSImage(size: rep.size)
-    image.addRepresentation(rep)
-    view.image = image
-    return view.dataWithPDF(inside: view.bounds)
+    guard let rep = result(), ClipboardPNG.publish(rep, to: .general) else {
+      NSSound.beep()
+      return
+    }
+    app.dismiss()
   }
   private(set) var savePanel: NSSavePanel?
 
@@ -450,34 +472,27 @@ final class Canvas: NSView, NSTextFieldDelegate {
     panel.begin { [self] response in
       let url = savePanel?.url
       savePanel = nil
-      defer { app.busy = false }
-      if response == .OK, let url {
-        do {
-          try writeScreenshot(to: url)
-          app.dismiss()
-          return
-        } catch {
-          warn("Не удалось сохранить снимок.\n" + error.localizedDescription)
+      Task { @MainActor in
+        defer { app.busy = false }
+        if response == .OK, let url {
+          do {
+            try await writeScreenshot(to: url)
+            app.dismiss()
+            return
+          } catch {
+            warn("Не удалось сохранить снимок.\n" + error.localizedDescription)
+          }
         }
+        visible.forEach { $0.orderFront(nil) }
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(self)
       }
-      visible.forEach { $0.orderFront(nil) }
-      window?.makeKeyAndOrderFront(nil)
-      window?.makeFirstResponder(self)
     }
-  }
 
-  func writeScreenshot(to url: URL) throws {
-    guard let rep = result() else { throw CocoaError(.fileWriteUnknown) }
-    let data: Data?
-    switch url.pathExtension.lowercased() {
-    case "pdf": data = pdf(rep)
-    case "png": data = rep.representation(using: .png, properties: [:])
-    case "jpeg", "jpg":
-      data = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.95])
-    default: throw CocoaError(.fileWriteInvalidFileName)
-    }
-    guard let data, !data.isEmpty else { throw CocoaError(.fileWriteUnknown) }
-    try data.write(to: url, options: .atomic)
+  }
+  func writeScreenshot(to url: URL) async throws {
+    guard let image = result()?.cgImage else { throw CocoaError(.fileWriteUnknown) }
+    try await Export.write(image, to: url)
   }
 
   @objc func formatChanged(_ sender: NSPopUpButton) {
