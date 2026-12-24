@@ -13,7 +13,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" .build/cache
 cp src/Info.plist "$app/Contents/"
 plutil -insert CFBundleVersion -string "$build" "$app/Contents/Info.plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
-cp src/Resources/AppIcon.icns src/Resources/*.png "$app/Contents/Resources/"
+cp src/Resources/ClipShelf-LICENSE src/Resources/AppIcon.icns src/Resources/*.png "$app/Contents/Resources/"
 for lang in src/Resources/*.lproj; do
   mkdir -p "$app/Contents/Resources/${lang##*/}"
   plutil -convert binary1 -o "$app/Contents/Resources/${lang##*/}/Localizable.strings" "$lang/Localizable.strings"

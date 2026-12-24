@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import Carbon
 
@@ -81,7 +82,7 @@ final class ShortcutWindow: NSWindow, NSWindowDelegate {
   var recording = false
   init() {
     super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 400, height: 208), styleMask: [.titled, .closable],
+      contentRect: NSRect(x: 0, y: 0, width: 400, height: 418), styleMask: [.titled, .closable],
       backing: .buffered, defer: false)
     title = "Настройки EasyScreenshot"
     isReleasedWhenClosed = false
@@ -101,7 +102,13 @@ final class ShortcutWindow: NSWindow, NSWindowDelegate {
     let done = NSButton(title: "Готово", target: self, action: #selector(performClose(_:)))
     done.frame = NSRect(x: 280, y: 15, width: 104, height: 34)
     done.keyEquivalent = "\r"
-    for view in [heading, record, info, reset, done] { contentView?.addSubview(view) }
+    for view in [heading, record, info, reset, done] {
+      view.frame.origin.y += 210
+      contentView?.addSubview(view)
+    }
+    let updates = NSHostingView(rootView: UpdateSettings())
+    updates.frame = NSRect(x: 0, y: 0, width: 400, height: 210)
+    contentView?.addSubview(updates)
     center()
   }
   func refresh() {
